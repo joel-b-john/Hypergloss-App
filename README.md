@@ -21,7 +21,7 @@ Production-grade Expo Go (React Native) + Supabase mobile application for car wa
 ### 2. Install Dependencies
 
 ```bash
-npm ci
+
 ```
 
 ### 3. Configure Environment Variables

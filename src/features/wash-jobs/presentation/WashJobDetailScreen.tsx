@@ -28,6 +28,7 @@ import { colors, radii, spacing, typography } from '@/shared/theme/tokens';
 import { formatShortDateTime } from '@/shared/utils/date';
 import { createIdempotencyKey } from '@/shared/utils/idempotency';
 import { formatCurrency } from '@/shared/utils/money';
+import { buildWashJobWhatsAppPayload, openWashJobWhatsApp } from '@/shared/utils/whatsapp';
 
 export function WashJobDetailScreen({ jobId }: { jobId: string }) {
   const { currencyConfig, permissions } = useAuth();
@@ -78,6 +79,18 @@ export function WashJobDetailScreen({ jobId }: { jobId: string }) {
         'Status Update Failed',
         err instanceof Error ? err.message : 'Could not update status.',
       );
+    }
+  };
+
+  const handleSendWhatsApp = async () => {
+    const payload = buildWashJobWhatsAppPayload(job);
+    if (!payload) {
+      Alert.alert('No Phone Number', 'This customer does not have a phone number on file.');
+      return;
+    }
+    const result = await openWashJobWhatsApp(payload, currencyConfig);
+    if (!result.ok) {
+      Alert.alert('WhatsApp Not Opened', result.reason);
     }
   };
 
@@ -147,6 +160,14 @@ export function WashJobDetailScreen({ jobId }: { jobId: string }) {
           </Text>
         </View>
         {job.notes ? <Text style={styles.notes}>Notes: {job.notes}</Text> : null}
+        {job.customer?.phone ? (
+          <AppButton
+            title="Send WhatsApp Update"
+            variant="secondary"
+            icon={<Ionicons name="logo-whatsapp" size={18} color={colors.success} />}
+            onPress={() => void handleSendWhatsApp()}
+          />
+        ) : null}
       </AppCard>
 
       {/* Workflow Transitions */}

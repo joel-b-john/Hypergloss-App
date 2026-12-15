@@ -29,6 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     ...config,
     name: `Hypergloss${ENV_NAME_SUFFIX[appEnv]}`,
     slug: 'hypergloss-custom',
+    owner: 'joe_7',
     version: '1.0.0',
     orientation: 'portrait',
     scheme: 'hypergloss',
@@ -65,8 +66,17 @@ export default ({ config }: ConfigContext): ExpoConfig => {
     experiments: {
       typedRoutes: true,
     },
+    updates: {
+      url: 'https://u.expo.dev/4c4720d4-7b45-4703-b342-e38eb5c9910c',
+    },
+    runtimeVersion: {
+      policy: 'appVersion',
+    },
     extra: {
       appEnv,
+      eas: {
+        projectId: '4c4720d4-7b45-4703-b342-e38eb5c9910c',
+      },
     },
   };
 };

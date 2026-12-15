@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import React, { useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -12,7 +13,11 @@ import {
   useCustomerVehiclesQuery,
 } from '@/features/vehicles/application/use-vehicles';
 import { VEHICLE_TYPE_OPTIONS, vehicleFormSchema } from '@/features/vehicles/domain/vehicle.types';
-import { useCreateWashJobMutation } from '@/features/wash-jobs/application/use-wash-jobs';
+import {
+  useCreateWashJobMutation,
+  washJobKeys,
+} from '@/features/wash-jobs/application/use-wash-jobs';
+import { washJobRepository } from '@/features/wash-jobs/data/wash-job.repository';
 import {
   calculateJobPricing,
   validateDiscountAgainstRole,
@@ -24,9 +29,15 @@ import { AppScreen } from '@/shared/components/AppScreen';
 import { useDebounce } from '@/shared/hooks/use-debounce';
 import { colors, radii, spacing, typography } from '@/shared/theme/tokens';
 import { formatCurrency } from '@/shared/utils/money';
+import {
+  buildWashJobWhatsAppPayload,
+  openWashJobWhatsApp,
+  type WashJobWhatsAppPayload,
+} from '@/shared/utils/whatsapp';
 
 export function CreateWashJobScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { currencyConfig, permissions } = useAuth();
   const createMutation = useCreateWashJobMutation();
 
@@ -35,12 +46,18 @@ export function CreateWashJobScreen() {
   const { data: customersData } = useCustomersQuery(debouncedSearch, 0);
 
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [selectedCustomerInfo, setSelectedCustomerInfo] = useState<{
+    id: string;
+    full_name: string;
+    phone: string;
+  } | null>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [selectedStaffId, setSelectedStaffId] = useState('');
   const [priority, setPriority] = useState<WashJobPriority>('normal');
   const [selectedServiceIds, setSelectedServiceIds] = useState<Record<string, number>>({});
   const [discountText, setDiscountText] = useState('0');
   const [notes, setNotes] = useState('');
+  const [sendWhatsAppOnCreate, setSendWhatsAppOnCreate] = useState(true);
 
   const { data: vehicles = [], refetch: refetchVehicles } =
     useCustomerVehiclesQuery(selectedCustomerId);
@@ -111,6 +128,43 @@ export function CreateWashJobScreen() {
     }
   };
 
+  const selectedServiceDetails = useMemo(
+    () =>
+      services
+        .filter((svc) => (selectedServiceIds[svc.id] ?? 0) > 0)
+        .map((svc) => ({
+          name: svc.name,
+          quantity: selectedServiceIds[svc.id] ?? 1,
+        })),
+    [selectedServiceIds, services],
+  );
+
+  const buildFallbackWhatsAppPayload = (): WashJobWhatsAppPayload | null => {
+    const customer =
+      selectedCustomerInfo?.id === selectedCustomerId
+        ? selectedCustomerInfo
+        : (customersData?.items ?? []).find((c) => c.id === selectedCustomerId);
+    if (!customer?.phone) {
+      return null;
+    }
+
+    const vehicle = vehicles.find((v) => v.id === selectedVehicleId);
+    const vehicleParts = [vehicle?.plate_number, vehicle?.make, vehicle?.model]
+      .map((part) => part?.trim())
+      .filter(Boolean);
+
+    return {
+      jobNumber: 'New Job',
+      statusLabel: 'Queued',
+      customerName: customer.full_name,
+      customerPhone: customer.phone,
+      vehicleLabel: vehicleParts.join(' · ') || 'Vehicle',
+      services: selectedServiceDetails,
+      totalAmount: pricing.total,
+      balanceDue: pricing.total,
+    };
+  };
+
   const handleSubmit = async () => {
     if (!selectedCustomerId) {
       Alert.alert('Select Customer', 'Please choose a customer first.');
@@ -145,7 +199,31 @@ export function CreateWashJobScreen() {
         notes,
         items: selectedItems.map((i) => ({ serviceId: i.serviceId, quantity: i.quantity })),
       });
+
+      let whatsappPayload: WashJobWhatsAppPayload | null = null;
+      if (sendWhatsAppOnCreate) {
+        try {
+          const createdJob = await queryClient.fetchQuery({
+            queryKey: washJobKeys.detail(jobId),
+            queryFn: () => washJobRepository.getById(jobId),
+          });
+          whatsappPayload = buildWashJobWhatsAppPayload(createdJob);
+        } catch {
+          whatsappPayload = buildFallbackWhatsAppPayload();
+        }
+        if (!whatsappPayload) {
+          whatsappPayload = buildFallbackWhatsAppPayload();
+        }
+      }
+
       router.replace(`/jobs/${jobId}`);
+
+      if (sendWhatsAppOnCreate && whatsappPayload) {
+        const waResult = await openWashJobWhatsApp(whatsappPayload, currencyConfig);
+        if (!waResult.ok) {
+          Alert.alert('WhatsApp Not Opened', waResult.reason);
+        }
+      }
     } catch (err) {
       Alert.alert('Could Not Create Job', err instanceof Error ? err.message : 'Please try again.');
     }
@@ -175,6 +253,7 @@ export function CreateWashJobScreen() {
                 key={c.id}
                 onPress={() => {
                   setSelectedCustomerId(c.id);
+                  setSelectedCustomerInfo({ id: c.id, full_name: c.full_name, phone: c.phone });
                   setSelectedVehicleId('');
                 }}
                 style={[styles.selectChip, active && styles.selectChipActive]}
@@ -402,6 +481,26 @@ export function CreateWashJobScreen() {
         />
       </AppCard>
 
+      <Pressable
+        onPress={() => setSendWhatsAppOnCreate((v) => !v)}
+        style={[styles.whatsappToggle, sendWhatsAppOnCreate && styles.whatsappToggleActive]}
+      >
+        <Ionicons
+          name={sendWhatsAppOnCreate ? 'checkbox' : 'square-outline'}
+          size={22}
+          color={sendWhatsAppOnCreate ? colors.success : colors.textMuted}
+        />
+        <Ionicons name="logo-whatsapp" size={20} color={colors.success} />
+        <View style={styles.serviceInfo}>
+          <Text style={styles.serviceName}>Open WhatsApp after creating job</Text>
+          <Text style={styles.serviceMeta}>
+            {selectedCustomerInfo?.id === selectedCustomerId
+              ? `Pre-fill confirmation for ${selectedCustomerInfo.full_name} (${selectedCustomerInfo.phone})`
+              : 'Send pre-filled job confirmation to customer'}
+          </Text>
+        </View>
+      </Pressable>
+
       <AppButton
         title="Confirm & Create Wash Job"
         loading={createMutation.isPending}
@@ -489,4 +588,18 @@ const styles = StyleSheet.create({
   },
   twoCol: { flexDirection: 'row', gap: spacing.sm },
   flex: { flex: 1 },
+  whatsappToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    padding: spacing.md,
+    borderRadius: radii.md,
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  whatsappToggleActive: {
+    backgroundColor: colors.successSoft,
+    borderColor: 'rgba(16, 185, 129, 0.45)',
+  },
 });
